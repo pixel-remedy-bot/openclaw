@@ -64,12 +64,6 @@ export type OpenClawConfig = {
     /** Check for updates on gateway start (npm installs only). */
     checkOnStart?: boolean;
   };
-  runtime?: {
-    presets?: {
-      /** Force broad all-agent autonomy defaults while keeping channel access controls unchanged. */
-      godMode?: boolean;
-    };
-  };
   browser?: BrowserConfig;
   ui?: {
     /** Accent color for OpenClaw UI chrome (hex). */
@@ -120,6 +114,12 @@ export type ConfigFileSnapshot = {
   exists: boolean;
   raw: string | null;
   parsed: unknown;
+  /**
+   * Config after $include resolution and ${ENV} substitution, but BEFORE runtime
+   * defaults are applied. Use this for config set/unset operations to avoid
+   * leaking runtime defaults into the written config file.
+   */
+  resolved: OpenClawConfig;
   valid: boolean;
   config: OpenClawConfig;
   hash?: string;

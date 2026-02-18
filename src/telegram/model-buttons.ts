@@ -5,9 +5,6 @@
  * - mdl_prov              - show providers list
  * - mdl_list_{prov}_{pg}  - show models for provider (page N, 1-indexed)
  * - mdl_sel_{provider/id} - select model
- * - mdl_all               - show providers for "set all agents"
- * - mdl_alll_{prov}_{pg}  - show models for all-agents set (page N)
- * - mdl_alls_{provider/id}- set selected model for all agents
  * - mdl_back              - back to providers list
  */
 
@@ -17,13 +14,6 @@ export type ParsedModelCallback =
   | { type: "providers" }
   | { type: "list"; provider: string; page: number }
   | { type: "select"; provider: string; model: string }
-  | { type: "allAgents" }
-  | { type: "allAgentProviderModels"; provider: string; page: number }
-  | { type: "allAgentSet"; provider: string; model: string }
-  | { type: "agents" }
-  | { type: "agentProviders"; agentId: string }
-  | { type: "agentProviderModels"; agentId: string; provider: string; page: number }
-  | { type: "agentSet"; agentId: string; provider: string; model: string }
   | { type: "back" };
 
 export type ProviderInfo = {
@@ -55,65 +45,6 @@ export function parseModelCallbackData(data: string): ParsedModelCallback | null
 
   if (trimmed === "mdl_prov" || trimmed === "mdl_back") {
     return { type: trimmed === "mdl_prov" ? "providers" : "back" };
-  }
-  if (trimmed === "mdl_agents") {
-    return { type: "agents" };
-  }
-  if (trimmed === "mdl_all") {
-    return { type: "allAgents" };
-  }
-
-  const allAgentListMatch = trimmed.match(/^mdl_alll_([a-z0-9_-]+)_(\d+)$/i);
-  if (allAgentListMatch) {
-    const [, provider, pageStr] = allAgentListMatch;
-    const page = Number.parseInt(pageStr ?? "1", 10);
-    if (provider && Number.isFinite(page) && page >= 1) {
-      return { type: "allAgentProviderModels", provider, page };
-    }
-  }
-
-  const allAgentSetMatch = trimmed.match(/^mdl_alls_(.+)$/i);
-  if (allAgentSetMatch?.[1]) {
-    const modelRef = allAgentSetMatch[1];
-    const slashIndex = modelRef.indexOf("/");
-    if (slashIndex > 0 && slashIndex < modelRef.length - 1) {
-      return {
-        type: "allAgentSet",
-        provider: modelRef.slice(0, slashIndex),
-        model: modelRef.slice(slashIndex + 1),
-      };
-    }
-  }
-
-  const agentProviderMatch = trimmed.match(/^mdl_agp_([a-z0-9_-]+)$/i);
-  if (agentProviderMatch?.[1]) {
-    return { type: "agentProviders", agentId: agentProviderMatch[1] };
-  }
-
-  const agentListMatch = trimmed.match(/^mdl_agl_([a-z0-9_-]+)_([a-z0-9_-]+)_(\d+)$/i);
-  if (agentListMatch) {
-    const [, agentId, provider, pageStr] = agentListMatch;
-    const page = Number.parseInt(pageStr ?? "1", 10);
-    if (agentId && provider && Number.isFinite(page) && page >= 1) {
-      return { type: "agentProviderModels", agentId, provider, page };
-    }
-  }
-
-  const agentSetMatch = trimmed.match(/^mdl_ags_([a-z0-9_-]+)_(.+)$/i);
-  if (agentSetMatch) {
-    const agentId = agentSetMatch[1];
-    const modelRef = agentSetMatch[2];
-    if (agentId && modelRef) {
-      const slashIndex = modelRef.indexOf("/");
-      if (slashIndex > 0 && slashIndex < modelRef.length - 1) {
-        return {
-          type: "agentSet",
-          agentId,
-          provider: modelRef.slice(0, slashIndex),
-          model: modelRef.slice(slashIndex + 1),
-        };
-      }
-    }
   }
 
   // mdl_list_{provider}_{page}

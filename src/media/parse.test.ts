@@ -1,7 +1,5 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { splitMediaFromOutput } from "./parse.js";
-import { resolveConfigDir } from "../utils.js";
 
 describe("splitMediaFromOutput", () => {
   it("detects audio_as_voice tag and strips it", () => {
@@ -10,50 +8,39 @@ describe("splitMediaFromOutput", () => {
     expect(result.text).toBe("Hello world");
   });
 
-  it("rejects absolute media paths to prevent LFI", () => {
+  it("accepts absolute media paths", () => {
     const result = splitMediaFromOutput("MEDIA:/Users/pete/My File.png");
-    expect(result.mediaUrls).toBeUndefined();
-    expect(result.text).toBe("MEDIA:/Users/pete/My File.png");
-  });
-
-  it("rejects quoted absolute media paths to prevent LFI", () => {
-    const result = splitMediaFromOutput('MEDIA:"/Users/pete/My File.png"');
-    expect(result.mediaUrls).toBeUndefined();
-    expect(result.text).toBe('MEDIA:"/Users/pete/My File.png"');
-  });
-
-  it("accepts local media under default OpenClaw media root", () => {
-    const mediaRoot = path.join(resolveConfigDir(), "media");
-    const result = splitMediaFromOutput(`MEDIA:${mediaRoot}/checkpoint.png`);
-    expect(result.mediaUrls).toEqual([`${mediaRoot}/checkpoint.png`]);
+    expect(result.mediaUrls).toEqual(["/Users/pete/My File.png"]);
     expect(result.text).toBe("");
   });
 
-  it("accepts local media under custom allowed root from env", () => {
-    const prev = process.env.OPENCLAW_MEDIA_ALLOWED_ROOTS;
-    process.env.OPENCLAW_MEDIA_ALLOWED_ROOTS = "/Users/pete/Pictures";
-    try {
-      const result = splitMediaFromOutput("MEDIA:/Users/pete/Pictures/checkpoint.png");
-      expect(result.mediaUrls).toEqual(["/Users/pete/Pictures/checkpoint.png"]);
-      expect(result.text).toBe("");
-    } finally {
-      if (prev === undefined) {
-        delete process.env.OPENCLAW_MEDIA_ALLOWED_ROOTS;
-      } else {
-        process.env.OPENCLAW_MEDIA_ALLOWED_ROOTS = prev;
-      }
-    }
+  it("accepts quoted absolute media paths", () => {
+    const result = splitMediaFromOutput('MEDIA:"/Users/pete/My File.png"');
+    expect(result.mediaUrls).toEqual(["/Users/pete/My File.png"]);
+    expect(result.text).toBe("");
   });
 
-  it("rejects directory traversal media paths to prevent LFI", () => {
+  it("accepts tilde media paths", () => {
+    const result = splitMediaFromOutput("MEDIA:~/Pictures/My File.png");
+    expect(result.mediaUrls).toEqual(["~/Pictures/My File.png"]);
+    expect(result.text).toBe("");
+  });
+
+  it("accepts traversal-like media paths (validated at load time)", () => {
     const result = splitMediaFromOutput("MEDIA:../../etc/passwd");
-    expect(result.mediaUrls).toBeUndefined();
-    expect(result.text).toBe("MEDIA:../../etc/passwd");
+    expect(result.mediaUrls).toEqual(["../../etc/passwd"]);
+    expect(result.text).toBe("");
   });
 
   it("captures safe relative media paths", () => {
     const result = splitMediaFromOutput("MEDIA:./screenshots/image.png");
     expect(result.mediaUrls).toEqual(["./screenshots/image.png"]);
+    expect(result.text).toBe("");
+  });
+
+  it("accepts sandbox-relative media paths", () => {
+    const result = splitMediaFromOutput("MEDIA:media/inbound/image.png");
+    expect(result.mediaUrls).toEqual(["media/inbound/image.png"]);
     expect(result.text).toBe("");
   });
 
@@ -76,5 +63,28 @@ describe("splitMediaFromOutput", () => {
     const result = splitMediaFromOutput("  MEDIA:./screenshot.png");
     expect(result.mediaUrls).toEqual(["./screenshot.png"]);
     expect(result.text).toBe("");
+  });
+
+  it("accepts Windows-style paths", () => {
+    const result = splitMediaFromOutput("MEDIA:C:\\Users\\pete\\Pictures\\snap.png");
+    expect(result.mediaUrls).toEqual(["C:\\Users\\pete\\Pictures\\snap.png"]);
+    expect(result.text).toBe("");
+  });
+
+  it("accepts TTS temp file paths", () => {
+    const result = splitMediaFromOutput("MEDIA:/tmp/tts-fAJy8C/voice-1770246885083.opus");
+    expect(result.mediaUrls).toEqual(["/tmp/tts-fAJy8C/voice-1770246885083.opus"]);
+    expect(result.text).toBe("");
+  });
+
+  it("accepts bare filenames with extensions", () => {
+    const result = splitMediaFromOutput("MEDIA:image.png");
+    expect(result.mediaUrls).toEqual(["image.png"]);
+    expect(result.text).toBe("");
+  });
+
+  it("rejects bare words without file extensions", () => {
+    const result = splitMediaFromOutput("MEDIA:screenshot");
+    expect(result.mediaUrls).toBeUndefined();
   });
 });

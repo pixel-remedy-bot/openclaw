@@ -12,15 +12,6 @@ export type ChatQueueItem = {
   refreshSessions?: boolean;
 };
 
-export type AgentStatusState = "unknown" | "working" | "idle" | "stalled";
-
-export type AgentStatusSnapshot = {
-  agentId: string;
-  summary: string;
-  status: AgentStatusState;
-  updatedAtMs: number | null;
-};
-
 export const CRON_CHANNEL_LAST = "last";
 
 export type CronFormState = {
@@ -38,7 +29,7 @@ export type CronFormState = {
   wakeMode: "next-heartbeat" | "now";
   payloadKind: "systemEvent" | "agentTurn";
   payloadText: string;
-  deliveryMode: "none" | "announce";
+  deliveryMode: "none" | "announce" | "webhook";
   deliveryChannel: string;
   deliveryTo: string;
   timeoutSeconds: string;

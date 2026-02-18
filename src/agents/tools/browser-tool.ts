@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import net from "node:net";
 import {
   browserAct,
   browserArmDialog,
@@ -22,12 +21,38 @@ import {
 } from "../../browser/client.js";
 import { resolveBrowserConfig } from "../../browser/config.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "../../browser/constants.js";
+import { DEFAULT_UPLOAD_DIR, resolvePathsWithinRoot } from "../../browser/paths.js";
+import { applyBrowserProxyPaths, persistBrowserProxyFiles } from "../../browser/proxy-files.js";
 import { loadConfig } from "../../config/config.js";
-import { saveMediaBuffer } from "../../media/store.js";
+import { wrapExternalContent } from "../../security/external-content.js";
 import { BrowserToolSchema } from "./browser-tool.schema.js";
 import { type AnyAgentTool, imageResultFromFile, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool } from "./gateway.js";
 import { listNodes, resolveNodeIdFromList, type NodeListNode } from "./nodes-utils.js";
+
+function wrapBrowserExternalJson(params: {
+  kind: "snapshot" | "console" | "tabs";
+  payload: unknown;
+  includeWarning?: boolean;
+}): { wrappedText: string; safeDetails: Record<string, unknown> } {
+  const extractedText = JSON.stringify(params.payload, null, 2);
+  const wrappedText = wrapExternalContent(extractedText, {
+    source: "browser",
+    includeWarning: params.includeWarning ?? true,
+  });
+  return {
+    wrappedText,
+    safeDetails: {
+      ok: true,
+      externalContent: {
+        untrusted: true,
+        source: "browser",
+        kind: params.kind,
+        wrapped: true,
+      },
+    },
+  };
+}
 
 type BrowserProxyFile = {
   path: string;
@@ -41,10 +66,6 @@ type BrowserProxyResult = {
 };
 
 const DEFAULT_BROWSER_PROXY_TIMEOUT_MS = 20_000;
-const DEFAULT_BROWSER_RETRY_COUNT = 3;
-const DEFAULT_BROWSER_RETRY_DELAY_MS = 250;
-const DEFAULT_WAIT_FOR_PORT_MS = 15_000;
-const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "::1"]);
 
 type BrowserNodeTarget = {
   nodeId: string;
@@ -160,36 +181,11 @@ async function callBrowserProxy(params: {
 }
 
 async function persistProxyFiles(files: BrowserProxyFile[] | undefined) {
-  if (!files || files.length === 0) {
-    return new Map<string, string>();
-  }
-  const mapping = new Map<string, string>();
-  for (const file of files) {
-    const buffer = Buffer.from(file.base64, "base64");
-    const saved = await saveMediaBuffer(buffer, file.mimeType, "browser", buffer.byteLength);
-    mapping.set(file.path, saved.path);
-  }
-  return mapping;
+  return await persistBrowserProxyFiles(files);
 }
 
 function applyProxyPaths(result: unknown, mapping: Map<string, string>) {
-  if (!result || typeof result !== "object") {
-    return;
-  }
-  const obj = result as Record<string, unknown>;
-  if (typeof obj.path === "string" && mapping.has(obj.path)) {
-    obj.path = mapping.get(obj.path);
-  }
-  if (typeof obj.imagePath === "string" && mapping.has(obj.imagePath)) {
-    obj.imagePath = mapping.get(obj.imagePath);
-  }
-  const download = obj.download;
-  if (download && typeof download === "object") {
-    const d = download as Record<string, unknown>;
-    if (typeof d.path === "string" && mapping.has(d.path)) {
-      d.path = mapping.get(d.path);
-    }
-  }
+  applyBrowserProxyPaths(result, mapping);
 }
 
 function resolveBrowserBaseUrl(params: {
@@ -220,113 +216,6 @@ function resolveBrowserBaseUrl(params: {
     );
   }
   return undefined;
-}
-
-function parseLocalHttpPort(targetUrl: string): { host: string; port: number } | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(targetUrl);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return null;
-  }
-  if (!LOCALHOST_NAMES.has(parsed.hostname.toLowerCase())) {
-    return null;
-  }
-  const port = parsed.port
-    ? Number.parseInt(parsed.port, 10)
-    : parsed.protocol === "https:"
-      ? 443
-      : 80;
-  if (!Number.isFinite(port) || port <= 0) {
-    return null;
-  }
-  return { host: parsed.hostname, port };
-}
-
-function waitForPortOnce(host: string, port: number, timeoutMs: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port });
-    let done = false;
-    const finish = (err?: Error) => {
-      if (done) {
-        return;
-      }
-      done = true;
-      socket.removeAllListeners();
-      socket.destroy();
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once("connect", () => finish());
-    socket.once("timeout", () => finish(new Error(`port check timeout ${host}:${port}`)));
-    socket.once("error", (err) => finish(err));
-  });
-}
-
-async function waitForPortReady(host: string, port: number, timeoutMs: number): Promise<void> {
-  const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      await waitForPortOnce(host, port, 500);
-      return;
-    } catch (err) {
-      lastError = err;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-  }
-  throw new Error(
-    `Local dev server not reachable on ${host}:${port} after ${timeoutMs}ms (${String(lastError)})`,
-  );
-}
-
-function isTransientBrowserError(err: unknown): boolean {
-  const text = String(err).toLowerCase();
-  return (
-    text.includes("econnrefused") ||
-    text.includes("connection refused") ||
-    text.includes("gateway unreachable") ||
-    text.includes("timed out") ||
-    text.includes("timeout") ||
-    text.includes("tab not found") ||
-    text.includes("navigation failed") ||
-    text.includes("target closed")
-  );
-}
-
-async function withBrowserRetry<T>(params: {
-  attempts: number;
-  initialDelayMs: number;
-  run: () => Promise<T>;
-}): Promise<T> {
-  const attempts = Math.max(1, Math.floor(params.attempts));
-  const initialDelayMs = Math.max(0, Math.floor(params.initialDelayMs));
-  let delayMs = initialDelayMs;
-  let lastErr: unknown;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await params.run();
-    } catch (err) {
-      lastErr = err;
-      const isLast = i === attempts - 1;
-      if (isLast || !isTransientBrowserError(err)) {
-        throw err;
-      }
-      if (delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-      delayMs = Math.min(2_000, Math.max(delayMs * 2, 50));
-    }
-  }
-  throw lastErr;
 }
 
 export function createBrowserTool(opts?: {
@@ -470,51 +359,42 @@ export function createBrowserTool(opts?: {
               profile,
             });
             const tabs = (result as { tabs?: unknown[] }).tabs ?? [];
-            return jsonResult({ tabs });
+            const wrapped = wrapBrowserExternalJson({
+              kind: "tabs",
+              payload: { tabs },
+              includeWarning: false,
+            });
+            return {
+              content: [{ type: "text", text: wrapped.wrappedText }],
+              details: { ...wrapped.safeDetails, tabCount: tabs.length },
+            };
           }
-          return jsonResult({ tabs: await browserTabs(baseUrl, { profile }) });
+          {
+            const tabs = await browserTabs(baseUrl, { profile });
+            const wrapped = wrapBrowserExternalJson({
+              kind: "tabs",
+              payload: { tabs },
+              includeWarning: false,
+            });
+            return {
+              content: [{ type: "text", text: wrapped.wrappedText }],
+              details: { ...wrapped.safeDetails, tabCount: tabs.length },
+            };
+          }
         case "open": {
           const targetUrl = readStringParam(params, "targetUrl", {
             required: true,
           });
-          const waitForPort = typeof params.waitForPort === "boolean" ? params.waitForPort : true;
-          const waitForPortMs =
-            typeof params.waitForPortMs === "number" && Number.isFinite(params.waitForPortMs)
-              ? Math.max(1, Math.floor(params.waitForPortMs))
-              : DEFAULT_WAIT_FOR_PORT_MS;
-          const retryCount =
-            typeof params.retryCount === "number" && Number.isFinite(params.retryCount)
-              ? Math.max(1, Math.floor(params.retryCount))
-              : DEFAULT_BROWSER_RETRY_COUNT;
-          const retryDelayMs =
-            typeof params.retryDelayMs === "number" && Number.isFinite(params.retryDelayMs)
-              ? Math.max(0, Math.floor(params.retryDelayMs))
-              : DEFAULT_BROWSER_RETRY_DELAY_MS;
-          const localPort = waitForPort ? parseLocalHttpPort(targetUrl) : null;
-          if (localPort) {
-            await waitForPortReady(localPort.host, localPort.port, waitForPortMs);
-          }
           if (proxyRequest) {
-            const result = await withBrowserRetry({
-              attempts: retryCount,
-              initialDelayMs: retryDelayMs,
-              run: () =>
-                proxyRequest({
-                  method: "POST",
-                  path: "/tabs/open",
-                  profile,
-                  body: { url: targetUrl },
-                }),
+            const result = await proxyRequest({
+              method: "POST",
+              path: "/tabs/open",
+              profile,
+              body: { url: targetUrl },
             });
             return jsonResult(result);
           }
-          return jsonResult(
-            await withBrowserRetry({
-              attempts: retryCount,
-              initialDelayMs: retryDelayMs,
-              run: () => browserOpenTab(baseUrl, targetUrl, { profile }),
-            }),
-          );
+          return jsonResult(await browserOpenTab(baseUrl, targetUrl, { profile }));
         }
         case "focus": {
           const targetId = readStringParam(params, "targetId", {
@@ -599,78 +479,104 @@ export function createBrowserTool(opts?: {
               : undefined;
           const selector = typeof params.selector === "string" ? params.selector.trim() : undefined;
           const frame = typeof params.frame === "string" ? params.frame.trim() : undefined;
-          const retryCount =
-            typeof params.retryCount === "number" && Number.isFinite(params.retryCount)
-              ? Math.max(1, Math.floor(params.retryCount))
-              : DEFAULT_BROWSER_RETRY_COUNT;
-          const retryDelayMs =
-            typeof params.retryDelayMs === "number" && Number.isFinite(params.retryDelayMs)
-              ? Math.max(0, Math.floor(params.retryDelayMs))
-              : DEFAULT_BROWSER_RETRY_DELAY_MS;
           const snapshot = proxyRequest
-            ? ((await withBrowserRetry({
-                attempts: retryCount,
-                initialDelayMs: retryDelayMs,
-                run: () =>
-                  proxyRequest({
-                    method: "GET",
-                    path: "/snapshot",
-                    profile,
-                    query: {
-                      format,
-                      targetId,
-                      limit,
-                      ...(typeof resolvedMaxChars === "number"
-                        ? { maxChars: resolvedMaxChars }
-                        : {}),
-                      refs,
-                      interactive,
-                      compact,
-                      depth,
-                      selector,
-                      frame,
-                      labels,
-                      mode,
-                    },
-                  }),
+            ? ((await proxyRequest({
+                method: "GET",
+                path: "/snapshot",
+                profile,
+                query: {
+                  format,
+                  targetId,
+                  limit,
+                  ...(typeof resolvedMaxChars === "number" ? { maxChars: resolvedMaxChars } : {}),
+                  refs,
+                  interactive,
+                  compact,
+                  depth,
+                  selector,
+                  frame,
+                  labels,
+                  mode,
+                },
               })) as Awaited<ReturnType<typeof browserSnapshot>>)
-            : await withBrowserRetry({
-                attempts: retryCount,
-                initialDelayMs: retryDelayMs,
-                run: () =>
-                  browserSnapshot(baseUrl, {
-                    format,
-                    targetId,
-                    limit,
-                    ...(typeof resolvedMaxChars === "number"
-                      ? { maxChars: resolvedMaxChars }
-                      : {}),
-                    refs,
-                    interactive,
-                    compact,
-                    depth,
-                    selector,
-                    frame,
-                    labels,
-                    mode,
-                    profile,
-                  }),
+            : await browserSnapshot(baseUrl, {
+                format,
+                targetId,
+                limit,
+                ...(typeof resolvedMaxChars === "number" ? { maxChars: resolvedMaxChars } : {}),
+                refs,
+                interactive,
+                compact,
+                depth,
+                selector,
+                frame,
+                labels,
+                mode,
+                profile,
               });
           if (snapshot.format === "ai") {
+            const extractedText = snapshot.snapshot ?? "";
+            const wrappedSnapshot = wrapExternalContent(extractedText, {
+              source: "browser",
+              includeWarning: true,
+            });
+            const safeDetails = {
+              ok: true,
+              format: snapshot.format,
+              targetId: snapshot.targetId,
+              url: snapshot.url,
+              truncated: snapshot.truncated,
+              stats: snapshot.stats,
+              refs: snapshot.refs ? Object.keys(snapshot.refs).length : undefined,
+              labels: snapshot.labels,
+              labelsCount: snapshot.labelsCount,
+              labelsSkipped: snapshot.labelsSkipped,
+              imagePath: snapshot.imagePath,
+              imageType: snapshot.imageType,
+              externalContent: {
+                untrusted: true,
+                source: "browser",
+                kind: "snapshot",
+                format: "ai",
+                wrapped: true,
+              },
+            };
             if (labels && snapshot.imagePath) {
               return await imageResultFromFile({
                 label: "browser:snapshot",
                 path: snapshot.imagePath,
-                extraText: snapshot.snapshot,
-                details: snapshot,
+                extraText: wrappedSnapshot,
+                details: safeDetails,
               });
             }
             return {
-              content: [{ type: "text", text: snapshot.snapshot }],
-              details: snapshot,
+              content: [{ type: "text", text: wrappedSnapshot }],
+              details: safeDetails,
             };
           }
-          return jsonResult(snapshot);
+          {
+            const wrapped = wrapBrowserExternalJson({
+              kind: "snapshot",
+              payload: snapshot,
+            });
+            return {
+              content: [{ type: "text", text: wrapped.wrappedText }],
+              details: {
+                ...wrapped.safeDetails,
+                format: "aria",
+                targetId: snapshot.targetId,
+                url: snapshot.url,
+                nodeCount: snapshot.nodes.length,
+                externalContent: {
+                  untrusted: true,
+                  source: "browser",
+                  kind: "snapshot",
+                  format: "aria",
+                  wrapped: true,
+                },
+              },
+            };
+          }
         }
         case "screenshot": {
           const targetId = readStringParam(params, "targetId");
@@ -734,7 +640,7 @@ export function createBrowserTool(opts?: {
           const level = typeof params.level === "string" ? params.level.trim() : undefined;
           const targetId = typeof params.targetId === "string" ? params.targetId.trim() : undefined;
           if (proxyRequest) {
-            const result = await proxyRequest({
+            const result = (await proxyRequest({
               method: "GET",
               path: "/console",
               profile,
@@ -742,10 +648,37 @@ export function createBrowserTool(opts?: {
                 level,
                 targetId,
               },
+            })) as { ok?: boolean; targetId?: string; messages?: unknown[] };
+            const wrapped = wrapBrowserExternalJson({
+              kind: "console",
+              payload: result,
+              includeWarning: false,
             });
-            return jsonResult(result);
+            return {
+              content: [{ type: "text", text: wrapped.wrappedText }],
+              details: {
+                ...wrapped.safeDetails,
+                targetId: typeof result.targetId === "string" ? result.targetId : undefined,
+                messageCount: Array.isArray(result.messages) ? result.messages.length : undefined,
+              },
+            };
           }
-          return jsonResult(await browserConsoleMessages(baseUrl, { level, targetId, profile }));
+          {
+            const result = await browserConsoleMessages(baseUrl, { level, targetId, profile });
+            const wrapped = wrapBrowserExternalJson({
+              kind: "console",
+              payload: result,
+              includeWarning: false,
+            });
+            return {
+              content: [{ type: "text", text: wrapped.wrappedText }],
+              details: {
+                ...wrapped.safeDetails,
+                targetId: result.targetId,
+                messageCount: result.messages.length,
+              },
+            };
+          }
         }
         case "pdf": {
           const targetId = typeof params.targetId === "string" ? params.targetId.trim() : undefined;
@@ -767,6 +700,15 @@ export function createBrowserTool(opts?: {
           if (paths.length === 0) {
             throw new Error("paths required");
           }
+          const uploadPathsResult = resolvePathsWithinRoot({
+            rootDir: DEFAULT_UPLOAD_DIR,
+            requestedPaths: paths,
+            scopeLabel: `uploads directory (${DEFAULT_UPLOAD_DIR})`,
+          });
+          if (!uploadPathsResult.ok) {
+            throw new Error(uploadPathsResult.error);
+          }
+          const normalizedPaths = uploadPathsResult.paths;
           const ref = readStringParam(params, "ref");
           const inputRef = readStringParam(params, "inputRef");
           const element = readStringParam(params, "element");
@@ -781,7 +723,7 @@ export function createBrowserTool(opts?: {
               path: "/hooks/file-chooser",
               profile,
               body: {
-                paths,
+                paths: normalizedPaths,
                 ref,
                 inputRef,
                 element,
@@ -793,7 +735,7 @@ export function createBrowserTool(opts?: {
           }
           return jsonResult(
             await browserArmFileChooser(baseUrl, {
-              paths,
+              paths: normalizedPaths,
               ref,
               inputRef,
               element,

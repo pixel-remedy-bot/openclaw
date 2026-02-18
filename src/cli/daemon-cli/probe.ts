@@ -3,7 +3,7 @@ import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-
 import { withProgress } from "../progress.js";
 
 export async function probeGatewayStatus(opts: {
-  url?: string;
+  url: string;
   token?: string;
   password?: string;
   timeoutMs: number;
@@ -19,13 +19,13 @@ export async function probeGatewayStatus(opts: {
       },
       async () =>
         await callGateway({
-          ...(opts.url ? { url: opts.url } : {}),
+          url: opts.url,
           token: opts.token,
           password: opts.password,
           method: "status",
           timeoutMs: opts.timeoutMs,
           clientName: GATEWAY_CLIENT_NAMES.CLI,
-          mode: GATEWAY_CLIENT_MODES.PROBE,
+          mode: GATEWAY_CLIENT_MODES.CLI,
           ...(opts.configPath ? { configPath: opts.configPath } : {}),
         }),
     );
