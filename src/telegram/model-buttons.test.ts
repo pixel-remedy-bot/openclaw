@@ -20,6 +20,46 @@ describe("parseModelCallbackData", () => {
     expect(result).toEqual({ type: "back" });
   });
 
+  it("parses mdl_agents callback", () => {
+    const result = parseModelCallbackData("mdl_agents");
+    expect(result).toEqual({ type: "agents" });
+  });
+
+  it("parses mdl_all callback", () => {
+    const result = parseModelCallbackData("mdl_all");
+    expect(result).toEqual({ type: "allAgents" });
+  });
+
+  it("parses mdl_alll callback", () => {
+    const result = parseModelCallbackData("mdl_alll_openai_2");
+    expect(result).toEqual({ type: "allAgentProviderModels", provider: "openai", page: 2 });
+  });
+
+  it("parses mdl_alls callback", () => {
+    const result = parseModelCallbackData("mdl_alls_openai/gpt-5.2");
+    expect(result).toEqual({ type: "allAgentSet", provider: "openai", model: "gpt-5.2" });
+  });
+
+  it("parses mdl_agp callback", () => {
+    const result = parseModelCallbackData("mdl_agp_ops");
+    expect(result).toEqual({ type: "agentProviders", agentId: "ops" });
+  });
+
+  it("parses mdl_agl callback", () => {
+    const result = parseModelCallbackData("mdl_agl_ops_google_2");
+    expect(result).toEqual({ type: "agentProviderModels", agentId: "ops", provider: "google", page: 2 });
+  });
+
+  it("parses mdl_ags callback", () => {
+    const result = parseModelCallbackData("mdl_ags_ops_google/gemini-3-pro-preview");
+    expect(result).toEqual({
+      type: "agentSet",
+      agentId: "ops",
+      provider: "google",
+      model: "gemini-3-pro-preview",
+    });
+  });
+
   it("parses mdl_list callback with provider and page", () => {
     const result = parseModelCallbackData("mdl_list_anthropic_2");
     expect(result).toEqual({ type: "list", provider: "anthropic", page: 2 });

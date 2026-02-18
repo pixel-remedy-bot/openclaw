@@ -72,6 +72,12 @@ repos:
   # Project checks (same commands as CI)
   - repo: local
     hooks:
+      - id: no-plaintext-openclaw-config-secrets
+        name: no-plaintext-openclaw-config-secrets
+        entry: scripts/pre-commit/check-no-plaintext-openclaw-config-secrets.sh
+        language: system
+        pass_filenames: false
+
       # oxlint --type-aware src test
       - id: oxlint
         name: oxlint

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mission Control Evaluator Scorecard",
+  "type": "object",
+  "required": [
+    "timestampUtc",
+    "windowMinutes",
+    "scores",
+    "decision",
+    "reasons",
+    "nextStep"
+  ],
+  "properties": {
+    "timestampUtc": { "type": "string" },
+    "windowMinutes": { "type": "integer", "minimum": 1 },
+    "scores": {
+      "type": "object",
+      "required": ["quality", "brandFidelity", "risk", "contract", "cost", "global"],
+      "properties": {
+        "quality": { "type": "number", "minimum": 0, "maximum": 100 },
+        "brandFidelity": { "type": "number", "minimum": 0, "maximum": 100 },
+        "risk": { "type": "number", "minimum": 0, "maximum": 100 },
+        "contract": { "type": "number", "minimum": 0, "maximum": 100 },
+        "cost": { "type": "number", "minimum": 0, "maximum": 100 },
+        "global": { "type": "number", "minimum": 0, "maximum": 100 }
+      },
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "string",
+      "enum": ["DONE", "BLOCKED", "RETRYING", "ESCALATE"]
+    },
+    "reasons": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": { "type": "string" }
+    },
+    "nextStep": { "type": "string", "minLength": 1 },
+    "hardGateFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "evidence"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+          "evidence": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "signals": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

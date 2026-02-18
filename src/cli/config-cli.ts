@@ -1,8 +1,9 @@
 import type { Command } from "commander";
 import JSON5 from "json5";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { readConfigFileSnapshot, writeConfigFile } from "../config/config.js";
 import { danger, info } from "../globals.js";
-import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { formatDocsLink } from "../terminal/links.js";
 import { theme } from "../terminal/theme.js";
@@ -202,87 +203,45 @@ function unsetAtPath(root: Record<string, unknown>, path: PathSegment[]): boolea
   return true;
 }
 
-async function loadValidConfig(runtime: RuntimeEnv = defaultRuntime) {
+function createTimestampLabel(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+    "-",
+    pad(date.getHours()),
+    pad(date.getMinutes()),
+    pad(date.getSeconds()),
+  ].join("");
+}
+
+async function writeTimestampedBackup(configPath: string) {
+  const dir = path.dirname(configPath);
+  const base = path.basename(configPath);
+  const backupPath = path.join(dir, `${base}.bak-${createTimestampLabel()}`);
+  await fs.copyFile(configPath, backupPath);
+  return backupPath;
+}
+
+async function loadValidConfig() {
   const snapshot = await readConfigFileSnapshot();
   if (snapshot.valid) {
     return snapshot;
   }
-  runtime.error(`Config invalid at ${shortenHomePath(snapshot.path)}.`);
+  defaultRuntime.error(`Config invalid at ${shortenHomePath(snapshot.path)}.`);
   for (const issue of snapshot.issues) {
-    runtime.error(`- ${issue.path || "<root>"}: ${issue.message}`);
+    defaultRuntime.error(`- ${issue.path || "<root>"}: ${issue.message}`);
   }
-  runtime.error(`Run \`${formatCliCommand("openclaw doctor")}\` to repair, then retry.`);
-  runtime.exit(1);
+  defaultRuntime.error(`Run \`${formatCliCommand("openclaw doctor")}\` to repair, then retry.`);
+  defaultRuntime.exit(1);
   return snapshot;
-}
-
-function parseRequiredPath(path: string): PathSegment[] {
-  const parsedPath = parsePath(path);
-  if (parsedPath.length === 0) {
-    throw new Error("Path is empty.");
-  }
-  return parsedPath;
-}
-
-export async function runConfigGet(opts: { path: string; json?: boolean; runtime?: RuntimeEnv }) {
-  const runtime = opts.runtime ?? defaultRuntime;
-  try {
-    const parsedPath = parseRequiredPath(opts.path);
-    const snapshot = await loadValidConfig(runtime);
-    const res = getAtPath(snapshot.config, parsedPath);
-    if (!res.found) {
-      runtime.error(danger(`Config path not found: ${opts.path}`));
-      runtime.exit(1);
-      return;
-    }
-    if (opts.json) {
-      runtime.log(JSON.stringify(res.value ?? null, null, 2));
-      return;
-    }
-    if (
-      typeof res.value === "string" ||
-      typeof res.value === "number" ||
-      typeof res.value === "boolean"
-    ) {
-      runtime.log(String(res.value));
-      return;
-    }
-    runtime.log(JSON.stringify(res.value ?? null, null, 2));
-  } catch (err) {
-    runtime.error(danger(String(err)));
-    runtime.exit(1);
-  }
-}
-
-export async function runConfigUnset(opts: { path: string; runtime?: RuntimeEnv }) {
-  const runtime = opts.runtime ?? defaultRuntime;
-  try {
-    const parsedPath = parseRequiredPath(opts.path);
-    const snapshot = await loadValidConfig(runtime);
-    // Use snapshot.resolved (config after $include and ${ENV} resolution, but BEFORE runtime defaults)
-    // instead of snapshot.config (runtime-merged with defaults).
-    // This prevents runtime defaults from leaking into the written config file (issue #6070)
-    const next = structuredClone(snapshot.resolved) as Record<string, unknown>;
-    const removed = unsetAtPath(next, parsedPath);
-    if (!removed) {
-      runtime.error(danger(`Config path not found: ${opts.path}`));
-      runtime.exit(1);
-      return;
-    }
-    await writeConfigFile(next);
-    runtime.log(info(`Removed ${opts.path}. Restart the gateway to apply.`));
-  } catch (err) {
-    runtime.error(danger(String(err)));
-    runtime.exit(1);
-  }
 }
 
 export function registerConfigCli(program: Command) {
   const cmd = program
     .command("config")
-    .description(
-      "Non-interactive config helpers (get/set/unset). Run without subcommand for the setup wizard.",
-    )
+    .description("Config helpers (get/set/unset). Run without subcommand for the wizard.")
     .addHelpText(
       "after",
       () =>
@@ -295,8 +254,63 @@ export function registerConfigCli(program: Command) {
       [] as string[],
     )
     .action(async (opts) => {
-      const { configureCommandFromSectionsArg } = await import("../commands/configure.js");
-      await configureCommandFromSectionsArg(opts.section, defaultRuntime);
+      const { CONFIGURE_WIZARD_SECTIONS, configureCommand, configureCommandWithSections } =
+        await import("../commands/configure.js");
+      const sections: string[] = Array.isArray(opts.section)
+        ? opts.section
+            .map((value: unknown) => (typeof value === "string" ? value.trim() : ""))
+            .filter(Boolean)
+        : [];
+      if (sections.length === 0) {
+        await configureCommand(defaultRuntime);
+        return;
+      }
+
+      const invalid = sections.filter((s) => !CONFIGURE_WIZARD_SECTIONS.includes(s as never));
+      if (invalid.length > 0) {
+        defaultRuntime.error(
+          `Invalid --section: ${invalid.join(", ")}. Expected one of: ${CONFIGURE_WIZARD_SECTIONS.join(", ")}.`,
+        );
+        defaultRuntime.exit(1);
+        return;
+      }
+
+      await configureCommandWithSections(sections as never, defaultRuntime);
+    });
+
+  cmd
+    .command("preset")
+    .description("Enable or disable runtime config presets")
+    .argument("<name>", "Preset name")
+    .argument("<state>", "Preset state: on|off")
+    .action(async (name: string, state: string) => {
+      try {
+        const normalizedName = name.trim().toLowerCase();
+        const normalizedState = state.trim().toLowerCase();
+        if (normalizedName !== "god-mode") {
+          throw new Error(`Unknown preset: ${name}. Supported: god-mode`);
+        }
+        if (normalizedState !== "on" && normalizedState !== "off") {
+          throw new Error(`Invalid state: ${state}. Expected on|off`);
+        }
+        const snapshot = await loadValidConfig();
+        const next = snapshot.config as Record<string, unknown>;
+
+        if (snapshot.exists) {
+          const backupPath = await writeTimestampedBackup(snapshot.path);
+          defaultRuntime.log(info(`Backup saved: ${shortenHomePath(backupPath)}`));
+        }
+
+        const enabled = normalizedState === "on";
+        setAtPath(next, ["runtime", "presets", "godMode"], enabled);
+        await writeConfigFile(next);
+        defaultRuntime.log(
+          info(`Preset god-mode ${enabled ? "enabled" : "disabled"}. Restart the gateway to apply.`),
+        );
+      } catch (err) {
+        defaultRuntime.error(danger(String(err)));
+        defaultRuntime.exit(1);
+      }
     });
 
   cmd
@@ -305,7 +319,35 @@ export function registerConfigCli(program: Command) {
     .argument("<path>", "Config path (dot or bracket notation)")
     .option("--json", "Output JSON", false)
     .action(async (path: string, opts) => {
-      await runConfigGet({ path, json: Boolean(opts.json) });
+      try {
+        const parsedPath = parsePath(path);
+        if (parsedPath.length === 0) {
+          throw new Error("Path is empty.");
+        }
+        const snapshot = await loadValidConfig();
+        const res = getAtPath(snapshot.config, parsedPath);
+        if (!res.found) {
+          defaultRuntime.error(danger(`Config path not found: ${path}`));
+          defaultRuntime.exit(1);
+          return;
+        }
+        if (opts.json) {
+          defaultRuntime.log(JSON.stringify(res.value ?? null, null, 2));
+          return;
+        }
+        if (
+          typeof res.value === "string" ||
+          typeof res.value === "number" ||
+          typeof res.value === "boolean"
+        ) {
+          defaultRuntime.log(String(res.value));
+          return;
+        }
+        defaultRuntime.log(JSON.stringify(res.value ?? null, null, 2));
+      } catch (err) {
+        defaultRuntime.error(danger(String(err)));
+        defaultRuntime.exit(1);
+      }
     });
 
   cmd
@@ -322,10 +364,7 @@ export function registerConfigCli(program: Command) {
         }
         const parsedValue = parseValue(value, opts);
         const snapshot = await loadValidConfig();
-        // Use snapshot.resolved (config after $include and ${ENV} resolution, but BEFORE runtime defaults)
-        // instead of snapshot.config (runtime-merged with defaults).
-        // This prevents runtime defaults from leaking into the written config file (issue #6070)
-        const next = structuredClone(snapshot.resolved) as Record<string, unknown>;
+        const next = snapshot.config as Record<string, unknown>;
         setAtPath(next, parsedPath, parsedValue);
         await writeConfigFile(next);
         defaultRuntime.log(info(`Updated ${path}. Restart the gateway to apply.`));
@@ -340,6 +379,24 @@ export function registerConfigCli(program: Command) {
     .description("Remove a config value by dot path")
     .argument("<path>", "Config path (dot or bracket notation)")
     .action(async (path: string) => {
-      await runConfigUnset({ path });
+      try {
+        const parsedPath = parsePath(path);
+        if (parsedPath.length === 0) {
+          throw new Error("Path is empty.");
+        }
+        const snapshot = await loadValidConfig();
+        const next = snapshot.config as Record<string, unknown>;
+        const removed = unsetAtPath(next, parsedPath);
+        if (!removed) {
+          defaultRuntime.error(danger(`Config path not found: ${path}`));
+          defaultRuntime.exit(1);
+          return;
+        }
+        await writeConfigFile(next);
+        defaultRuntime.log(info(`Removed ${path}. Restart the gateway to apply.`));
+      } catch (err) {
+        defaultRuntime.error(danger(String(err)));
+        defaultRuntime.exit(1);
+      }
     });
 }

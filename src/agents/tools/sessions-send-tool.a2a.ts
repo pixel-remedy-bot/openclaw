@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
+import type { GatewayMessageChannel } from "../../utils/message-channel.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import type { GatewayMessageChannel } from "../../utils/message-channel.js";
 import { AGENT_LANE_NESTED } from "../lanes.js";
+import { buildA2ATraceCorrelationId, writeA2ATraceEvent } from "../a2a-trace.js";
 import { readLatestAssistantReply, runAgentStep } from "./agent-step.js";
 import { resolveAnnounceTarget } from "./sessions-announce-target.js";
 import {
@@ -27,6 +28,7 @@ export async function runSessionsSendA2AFlow(params: {
   waitRunId?: string;
 }) {
   const runContextId = params.waitRunId ?? "unknown";
+  const correlationId = buildA2ATraceCorrelationId(runContextId);
   try {
     let primaryReply = params.roundOneReply;
     let latestReply = params.roundOneReply;
@@ -56,6 +58,14 @@ export async function runSessionsSendA2AFlow(params: {
       displayKey: params.displayKey,
     });
     const targetChannel = announceTarget?.channel ?? "unknown";
+    await writeA2ATraceEvent({
+      event: "subagent.complete",
+      correlationId,
+      runId: runContextId,
+      requesterSessionKey: params.requesterSessionKey,
+      childSessionKey: params.targetSessionKey,
+      note: "A2A_TRACE_EVENT:sessions_send",
+    });
 
     if (
       params.maxPingPongTurns > 0 &&
@@ -83,10 +93,6 @@ export async function runSessionsSendA2AFlow(params: {
           extraSystemPrompt: replyPrompt,
           timeoutMs: params.announceTimeoutMs,
           lane: AGENT_LANE_NESTED,
-          sourceSessionKey: nextSessionKey,
-          sourceChannel:
-            nextSessionKey === params.requesterSessionKey ? params.requesterChannel : targetChannel,
-          sourceTool: "sessions_send",
         });
         if (!replyText || isReplySkip(replyText)) {
           break;
@@ -114,9 +120,6 @@ export async function runSessionsSendA2AFlow(params: {
       extraSystemPrompt: announcePrompt,
       timeoutMs: params.announceTimeoutMs,
       lane: AGENT_LANE_NESTED,
-      sourceSessionKey: params.requesterSessionKey,
-      sourceChannel: params.requesterChannel,
-      sourceTool: "sessions_send",
     });
     if (announceTarget && announceReply && announceReply.trim() && !isAnnounceSkip(announceReply)) {
       try {
@@ -131,6 +134,17 @@ export async function runSessionsSendA2AFlow(params: {
           },
           timeoutMs: 10_000,
         });
+        await writeA2ATraceEvent({
+          event: "subagent.trace.delivered",
+          correlationId,
+          runId: runContextId,
+          requesterSessionKey: params.requesterSessionKey,
+          childSessionKey: params.targetSessionKey,
+          channel: announceTarget.channel,
+          to: announceTarget.to,
+          accountId: announceTarget.accountId,
+          note: "A2A_TRACE_EVENT:sessions_send",
+        });
       } catch (err) {
         log.warn("sessions_send announce delivery failed", {
           runId: runContextId,
@@ -138,11 +152,30 @@ export async function runSessionsSendA2AFlow(params: {
           to: announceTarget.to,
           error: formatErrorMessage(err),
         });
+        await writeA2ATraceEvent({
+          event: "subagent.trace.failed",
+          correlationId,
+          runId: runContextId,
+          requesterSessionKey: params.requesterSessionKey,
+          childSessionKey: params.targetSessionKey,
+          channel: announceTarget.channel,
+          to: announceTarget.to,
+          accountId: announceTarget.accountId,
+          error: formatErrorMessage(err),
+        });
       }
     }
   } catch (err) {
     log.warn("sessions_send announce flow failed", {
       runId: runContextId,
+      error: formatErrorMessage(err),
+    });
+    await writeA2ATraceEvent({
+      event: "subagent.trace.failed",
+      correlationId,
+      runId: runContextId,
+      requesterSessionKey: params.requesterSessionKey,
+      childSessionKey: params.targetSessionKey,
       error: formatErrorMessage(err),
     });
   }

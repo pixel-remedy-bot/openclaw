@@ -11,25 +11,6 @@ import {
 import { browserOpenTab, browserSnapshot, browserStatus, browserTabs } from "./client.js";
 
 describe("browser client", () => {
-  function stubSnapshotFetch(calls: string[]) {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        calls.push(url);
-        return {
-          ok: true,
-          json: async () => ({
-            ok: true,
-            format: "ai",
-            targetId: "t1",
-            url: "https://x",
-            snapshot: "ok",
-          }),
-        } as unknown as Response;
-      }),
-    );
-  }
-
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -52,6 +33,15 @@ describe("browser client", () => {
     await expect(browserStatus("http://127.0.0.1:18791")).rejects.toThrow(/timed out/i);
   });
 
+  it("preserves non-transport browser errors without gateway-unreachable wrapper", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error('Element "e50" not found')));
+
+    await expect(browserStatus("http://127.0.0.1:18791")).rejects.toThrow(/Element "e50" not found/);
+    await expect(browserStatus("http://127.0.0.1:18791")).rejects.not.toThrow(
+      /Can't reach the OpenClaw browser control service/i,
+    );
+  });
+
   it("surfaces non-2xx responses with body text", async () => {
     vi.stubGlobal(
       "fetch",
@@ -69,7 +59,22 @@ describe("browser client", () => {
 
   it("adds labels + efficient mode query params to snapshots", async () => {
     const calls: string[] = [];
-    stubSnapshotFetch(calls);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            format: "ai",
+            targetId: "t1",
+            url: "https://x",
+            snapshot: "ok",
+          }),
+        } as unknown as Response;
+      }),
+    );
 
     await expect(
       browserSnapshot("http://127.0.0.1:18791", {
@@ -88,7 +93,22 @@ describe("browser client", () => {
 
   it("adds refs=aria to snapshots when requested", async () => {
     const calls: string[] = [];
-    stubSnapshotFetch(calls);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            format: "ai",
+            targetId: "t1",
+            url: "https://x",
+            snapshot: "ok",
+          }),
+        } as unknown as Response;
+      }),
+    );
 
     await browserSnapshot("http://127.0.0.1:18791", {
       format: "ai",

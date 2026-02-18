@@ -1,4 +1,3 @@
-import type { ChatType } from "../channels/chat-type.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { HumanDelayConfig, IdentityConfig } from "./types.base.js";
 import type { GroupChatConfig } from "./types.messages.js";
@@ -39,6 +38,14 @@ export type AgentConfig = {
     allowAgents?: string[];
     /** Per-agent default model for spawned sub-agents (string or {primary,fallbacks}). */
     model?: string | { primary?: string; fallbacks?: string[] };
+    /** Per-agent announcement/trace overrides for spawned sub-agents. */
+    announce?: {
+      mode?: "digest" | "trace" | "both";
+      traceChannel?: string;
+      traceTo?: string;
+      traceAccountId?: string;
+      includeTranscriptTurns?: number;
+    };
   };
   sandbox?: {
     mode?: "off" | "non-main" | "all";
@@ -75,10 +82,8 @@ export type AgentBinding = {
   match: {
     channel: string;
     accountId?: string;
-    peer?: { kind: ChatType; id: string };
+    peer?: { kind: "dm" | "group" | "channel"; id: string };
     guildId?: string;
     teamId?: string;
-    /** Discord role IDs used for role-based routing. */
-    roles?: string[];
   };
 };

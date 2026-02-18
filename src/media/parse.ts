@@ -1,7 +1,9 @@
 // Shared helpers for parsing MEDIA tokens from command/stdout text.
 
+import path from "node:path";
 import { parseFenceSpans } from "../markdown/fences.js";
 import { parseAudioTag } from "./audio-tags.js";
+import { resolveConfigDir, resolveUserPath } from "../utils.js";
 
 // Allow optional wrapping backticks and punctuation after the token; capture the core token.
 export const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/gi;
@@ -14,29 +16,34 @@ function cleanCandidate(raw: string) {
   return raw.replace(/^[`"'[{(]+/, "").replace(/[`"'\\})\],]+$/, "");
 }
 
-const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
-const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const HAS_FILE_EXT = /\.\w{1,10}$/;
-
-// Recognize local file path patterns. Security validation is deferred to the
-// load layer (loadWebMedia / resolveSandboxedMediaSource) which has the context
-// needed to enforce sandbox roots and allowed directories.
-function isLikelyLocalPath(candidate: string): boolean {
-  return (
-    candidate.startsWith("/") ||
-    candidate.startsWith("./") ||
-    candidate.startsWith("../") ||
-    candidate.startsWith("~") ||
-    WINDOWS_DRIVE_RE.test(candidate) ||
-    candidate.startsWith("\\\\") ||
-    (!SCHEME_RE.test(candidate) && (candidate.includes("/") || candidate.includes("\\")))
-  );
+function resolveAllowedLocalMediaRoots(): string[] {
+  const defaults = [path.join(resolveConfigDir(), "media")];
+  const extraRaw = process.env.OPENCLAW_MEDIA_ALLOWED_ROOTS?.trim() ?? "";
+  const extra = extraRaw
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const merged = [...defaults, ...extra];
+  const resolved = merged.map((entry) => resolveUserPath(entry));
+  return Array.from(new Set(resolved));
 }
 
-function isValidMedia(
-  candidate: string,
-  opts?: { allowSpaces?: boolean; allowBareFilename?: boolean },
-) {
+function isWithinRoot(candidatePath: string, root: string): boolean {
+  const normalizedCandidate = path.resolve(candidatePath);
+  const normalizedRoot = path.resolve(root);
+  if (normalizedCandidate === normalizedRoot) {
+    return true;
+  }
+  const relative = path.relative(normalizedRoot, normalizedCandidate);
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function isSafeAllowedLocalPath(candidate: string): boolean {
+  const resolved = resolveUserPath(candidate);
+  return resolveAllowedLocalMediaRoots().some((root) => isWithinRoot(resolved, root));
+}
+
+function isValidMedia(candidate: string, opts?: { allowSpaces?: boolean }) {
   if (!candidate) {
     return false;
   }
@@ -50,16 +57,15 @@ function isValidMedia(
     return true;
   }
 
-  if (isLikelyLocalPath(candidate)) {
+  // Local paths:
+  // - allow safe relative paths starting with ./
+  // - allow absolute/~/file:// only within trusted media roots
+  if (candidate.startsWith("./") && !candidate.includes("..")) {
     return true;
   }
-
-  // Accept bare filenames (e.g. "image.png") only when the caller opts in.
-  // This avoids treating space-split path fragments as separate media items.
-  if (opts?.allowBareFilename && !SCHEME_RE.test(candidate) && HAS_FILE_EXT.test(candidate)) {
-    return true;
+  if (candidate.startsWith("/") || candidate.startsWith("~")) {
+    return isSafeAllowedLocalPath(candidate);
   }
-
   return false;
 }
 
@@ -159,7 +165,11 @@ export function splitMediaFromOutput(raw: string): {
 
       const trimmedPayload = payloadValue.trim();
       const looksLikeLocalPath =
-        isLikelyLocalPath(trimmedPayload) || trimmedPayload.startsWith("file://");
+        trimmedPayload.startsWith("/") ||
+        trimmedPayload.startsWith("./") ||
+        trimmedPayload.startsWith("../") ||
+        trimmedPayload.startsWith("~") ||
+        trimmedPayload.startsWith("file://");
       if (
         !unwrapped &&
         validCount === 1 &&
@@ -179,7 +189,7 @@ export function splitMediaFromOutput(raw: string): {
 
       if (!hasValidMedia) {
         const fallback = normalizeMediaSource(cleanCandidate(payloadValue));
-        if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
+        if (isValidMedia(fallback, { allowSpaces: true })) {
           media.push(fallback);
           hasValidMedia = true;
           foundMediaToken = true;
@@ -191,10 +201,6 @@ export function splitMediaFromOutput(raw: string): {
         if (invalidParts.length > 0) {
           pieces.push(invalidParts.join(" "));
         }
-      } else if (looksLikeLocalPath) {
-        // Strip MEDIA: lines with local paths even when invalid (e.g. absolute paths
-        // from internal tools like TTS). They should never leak as visible text.
-        foundMediaToken = true;
       } else {
         // If no valid media was found in this match, keep the original token text.
         pieces.push(match[0]);

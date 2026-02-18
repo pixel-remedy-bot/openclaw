@@ -1,11 +1,59 @@
-import type { TelegramInlineButtons } from "../../../telegram/button-types.js";
-import { markdownToTelegramHtmlChunks } from "../../../telegram/format.js";
-import {
-  parseTelegramReplyToMessageId,
-  parseTelegramThreadId,
-} from "../../../telegram/outbound-params.js";
-import { sendMessageTelegram } from "../../../telegram/send.js";
 import type { ChannelOutboundAdapter } from "../types.js";
+import { markdownToTelegramHtmlChunks } from "../../../telegram/format.js";
+import { parseTelegramProofArtifact } from "../../../telegram/proof.js";
+import { sendMessageTelegram } from "../../../telegram/send.js";
+
+function parseReplyToMessageId(replyToId?: string | null) {
+  if (!replyToId) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(replyToId, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function parseThreadId(threadId?: string | number | null) {
+  if (threadId == null) {
+    return undefined;
+  }
+  if (typeof threadId === "number") {
+    return Number.isFinite(threadId) ? Math.trunc(threadId) : undefined;
+  }
+  const trimmed = threadId.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function isTelegramThreadNotFoundError(err: unknown): boolean {
+  const text =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : typeof err === "object" && err
+          ? String(err)
+          : "";
+  return text.toLowerCase().includes("message thread not found");
+}
+
+async function sendWithThreadFallback(
+  send: typeof sendMessageTelegram,
+  to: string,
+  text: string,
+  opts: Parameters<typeof sendMessageTelegram>[2],
+) {
+  try {
+    return await send(to, text, opts);
+  } catch (err) {
+    if (!opts?.messageThreadId || !isTelegramThreadNotFoundError(err)) {
+      throw err;
+    }
+    const { messageThreadId: _ignored, ...withoutThread } = opts;
+    return await send(to, text, withoutThread);
+  }
+}
 
 export const telegramOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
@@ -14,9 +62,9 @@ export const telegramOutbound: ChannelOutboundAdapter = {
   textChunkLimit: 4000,
   sendText: async ({ to, text, accountId, deps, replyToId, threadId }) => {
     const send = deps?.sendTelegram ?? sendMessageTelegram;
-    const replyToMessageId = parseTelegramReplyToMessageId(replyToId);
-    const messageThreadId = parseTelegramThreadId(threadId);
-    const result = await send(to, text, {
+    const replyToMessageId = parseReplyToMessageId(replyToId);
+    const messageThreadId = parseThreadId(threadId);
+    const result = await sendWithThreadFallback(send, to, text, {
       verbose: false,
       textMode: "html",
       messageThreadId,
@@ -25,39 +73,34 @@ export const telegramOutbound: ChannelOutboundAdapter = {
     });
     return { channel: "telegram", ...result };
   },
-  sendMedia: async ({
-    to,
-    text,
-    mediaUrl,
-    mediaLocalRoots,
-    accountId,
-    deps,
-    replyToId,
-    threadId,
-  }) => {
+  sendMedia: async ({ to, text, mediaUrl, accountId, deps, replyToId, threadId }) => {
     const send = deps?.sendTelegram ?? sendMessageTelegram;
-    const replyToMessageId = parseTelegramReplyToMessageId(replyToId);
-    const messageThreadId = parseTelegramThreadId(threadId);
-    const result = await send(to, text, {
+    const replyToMessageId = parseReplyToMessageId(replyToId);
+    const messageThreadId = parseThreadId(threadId);
+    const result = await sendWithThreadFallback(send, to, text, {
       verbose: false,
       mediaUrl,
       textMode: "html",
       messageThreadId,
       replyToMessageId,
       accountId: accountId ?? undefined,
-      mediaLocalRoots,
     });
     return { channel: "telegram", ...result };
   },
-  sendPayload: async ({ to, payload, mediaLocalRoots, accountId, deps, replyToId, threadId }) => {
+  sendPayload: async ({ to, payload, accountId, deps, replyToId, threadId }) => {
     const send = deps?.sendTelegram ?? sendMessageTelegram;
-    const replyToMessageId = parseTelegramReplyToMessageId(replyToId);
-    const messageThreadId = parseTelegramThreadId(threadId);
+    const replyToMessageId = parseReplyToMessageId(replyToId);
+    const messageThreadId = parseThreadId(threadId);
     const telegramData = payload.channelData?.telegram as
-      | { buttons?: TelegramInlineButtons; quoteText?: string }
+      | {
+          buttons?: Array<Array<{ text: string; callback_data: string }>>;
+          quoteText?: string;
+          proof?: unknown;
+        }
       | undefined;
     const quoteText =
       typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined;
+    const proofArtifact = parseTelegramProofArtifact(telegramData?.proof);
     const text = payload.text ?? "";
     const mediaUrls = payload.mediaUrls?.length
       ? payload.mediaUrls
@@ -71,11 +114,11 @@ export const telegramOutbound: ChannelOutboundAdapter = {
       replyToMessageId,
       quoteText,
       accountId: accountId ?? undefined,
-      mediaLocalRoots,
+      proofArtifact,
     };
 
     if (mediaUrls.length === 0) {
-      const result = await send(to, text, {
+      const result = await sendWithThreadFallback(send, to, text, {
         ...baseOpts,
         buttons: telegramData?.buttons,
       });
@@ -87,7 +130,7 @@ export const telegramOutbound: ChannelOutboundAdapter = {
     for (let i = 0; i < mediaUrls.length; i += 1) {
       const mediaUrl = mediaUrls[i];
       const isFirst = i === 0;
-      finalResult = await send(to, isFirst ? text : "", {
+      finalResult = await sendWithThreadFallback(send, to, isFirst ? text : "", {
         ...baseOpts,
         mediaUrl,
         ...(isFirst ? { buttons: telegramData?.buttons } : {}),

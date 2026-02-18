@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
+import { resolveStateDir } from "../config/paths.js";
 
 export type AgentEventStream = "lifecycle" | "tool" | "assistant" | "error" | (string & {});
 
@@ -21,6 +24,40 @@ export type AgentRunContext = {
 const seqByRun = new Map<string, number>();
 const listeners = new Set<(evt: AgentEventPayload) => void>();
 const runContextById = new Map<string, AgentRunContext>();
+const writerQueues = new Map<string, Promise<void>>();
+
+function queueWrite(filePath: string, op: () => Promise<void>) {
+  const prev = writerQueues.get(filePath) ?? Promise.resolve();
+  const next = prev.then(op).catch(() => undefined);
+  writerQueues.set(filePath, next);
+  return next;
+}
+
+function resolveAgentEventsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveStateDir(env), "logs", "agent-events.jsonl");
+}
+
+function persistAgentEvent(evt: AgentEventPayload): void {
+  const filePath = resolveAgentEventsPath();
+  const dir = path.dirname(filePath);
+  const payload = {
+    schemaVersion: "agent-event.v1",
+    emittedAtUtc: new Date(evt.ts).toISOString(),
+    emittedAtMs: evt.ts,
+    runId: evt.runId,
+    seq: evt.seq,
+    stream: evt.stream,
+    sessionKey: evt.sessionKey,
+    correlationId:
+      typeof evt.data?.correlationId === "string" ? (evt.data.correlationId as string) : undefined,
+    data: evt.data,
+  };
+  const line = `${JSON.stringify(payload)}\n`;
+  void queueWrite(filePath, async () => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.appendFile(filePath, line, "utf8");
+  });
+}
 
 export function registerAgentRunContext(runId: string, context: AgentRunContext) {
   if (!runId) {
@@ -68,6 +105,7 @@ export function emitAgentEvent(event: Omit<AgentEventPayload, "seq" | "ts">) {
     seq: nextSeq,
     ts: Date.now(),
   };
+  persistAgentEvent(enriched);
   for (const listener of listeners) {
     try {
       listener(enriched);

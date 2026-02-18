@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "profile": "enterprise-reference-v1",
+  "notes": "Reference targets inspired by high-maturity multi-agent operations. Used as internal benchmark gate.",
+  "targets": {
+    "delegation_success_rate_min": 95,
+    "mode_declared_rate_min": 95,
+    "retry_rate_max": 20,
+    "repo_determinism_failures_max": 0,
+    "build_loop_blocked_count_max": 0,
+    "a2a_trace_delivery_failures_max": 0,
+    "a2a_trace_delivered_min": 1,
+    "verification_local_evidence_compliance_rate_min": 95,
+    "verification_acceptance_coverage_rate_min": 95,
+    "verification_evidence_ref_coverage_rate_min": 95,
+    "heartbeat_runs_per_hour_max": 24,
+    "ack_success_rate_min": 95,
+    "ack_p95_latency_s_max": 45,
+    "queue_burst_submit_success_rate_min": 100
+  }
+}
